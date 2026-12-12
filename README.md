@@ -10,8 +10,8 @@ APK debug dibangun otomatis lewat GitHub Actions (tab **Actions** -> artifact `g
 
 ## Peta jalan
 1. [x] Fondasi: game loop, kubus, lompat, lantai bergulir
-2. [ ] Rintangan: duri, blok, tabrakan
-3. [ ] Level dari file, progress bar, mati/ulang
+2. [x] Rintangan: duri, blok, tabrakan
+3. [x] Level dari file, progress bar, mati/ulang
 4. [ ] Mode pesawat, portal gravitasi, pad lompat
 5. [ ] Musik/SFX, menu, skin, simpan skor
 6. [ ] Rilis
