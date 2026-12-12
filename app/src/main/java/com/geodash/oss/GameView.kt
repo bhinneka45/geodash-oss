@@ -5,23 +5,30 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * View game dengan game loop timestep tetap (120 Hz) yang berjalan di thread sendiri.
- * Tahap 1: kubus, lompat (tahan layar untuk lompat terus), lantai dan latar bergulir.
+ * Tahap 2: rintangan (blok & duri), deteksi tabrakan, efek mati, dan mulai ulang otomatis.
  */
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
 
     private val player = Player()
+    private val level = Level.demo()
     private var thread: Thread? = null
 
     @Volatile private var running = false
     @Volatile private var jumpHeld = false
     @Volatile private var hasSurface = false
+
+    // Hanya diakses dari thread game
+    private var deadTimer = 0f
 
     // Ukuran layar -> piksel
     private var blockSize = 0f
@@ -46,6 +53,32 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         strokeWidth = 5f
     }
     private val cubeDetail = Paint().apply { color = Color.BLACK }
+
+    private val blockFill = Paint().apply { color = Color.rgb(20, 28, 74) }
+    private val blockStroke = Paint().apply {
+        color = Color.rgb(120, 220, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val blockInner = Paint().apply {
+        color = Color.argb(60, 120, 220, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val spikeFill = Paint().apply {
+        color = Color.rgb(20, 8, 30)
+        isAntiAlias = true
+    }
+    private val spikeStroke = Paint().apply {
+        color = Color.rgb(255, 90, 120)
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        strokeJoin = Paint.Join.ROUND
+        isAntiAlias = true
+    }
+    private val flashPaint = Paint()
+    private val particlePaint = Paint().apply { color = Color.rgb(255, 214, 10) }
+    private val spikePath = Path()
 
     init {
         holder.addCallback(this)
@@ -118,7 +151,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             last = now
 
             while (accumulator >= STEP) {
-                player.update(STEP, jumpHeld)
+                step()
                 accumulator -= STEP
             }
 
@@ -129,6 +162,20 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 holder.unlockCanvasAndPost(canvas)
             }
         }
+    }
+
+    private fun step() {
+        if (player.dead) {
+            deadTimer += STEP
+            if (deadTimer >= DEATH_DELAY) {
+                player.reset()
+                deadTimer = 0f
+            }
+            return
+        }
+        player.update(STEP, jumpHeld, level)
+        // Tahap 3 akan menambah layar "level selesai"; sementara ulang dari awal
+        if (player.x > level.length) player.reset()
     }
 
     // ---- Render ----
@@ -159,7 +206,38 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             tx += blockSize
         }
 
-        drawPlayer(c)
+        drawObstacles(c, w)
+
+        if (player.dead) {
+            drawDeath(c, w, h)
+        } else {
+            drawPlayer(c)
+        }
+    }
+
+    private fun drawObstacles(c: Canvas, w: Float) {
+        val bs = blockSize
+        for (o in level.obstacles) {
+            val sx = playerScreenX + (o.x - player.x) * bs
+            if (sx > w || sx + bs < 0f) continue
+            val top = groundY - (o.y + 1) * bs
+            val bottom = top + bs
+
+            if (o.type == ObstacleType.BLOCK) {
+                c.drawRect(sx, top, sx + bs, bottom, blockFill)
+                val pad = bs * 0.18f
+                c.drawRect(sx + pad, top + pad, sx + bs - pad, bottom - pad, blockInner)
+                c.drawRect(sx, top, sx + bs, bottom, blockStroke)
+            } else {
+                spikePath.reset()
+                spikePath.moveTo(sx + 2f, bottom)
+                spikePath.lineTo(sx + bs / 2f, top + 2f)
+                spikePath.lineTo(sx + bs - 2f, bottom)
+                spikePath.close()
+                c.drawPath(spikePath, spikeFill)
+                c.drawPath(spikePath, spikeStroke)
+            }
+        }
     }
 
     private fun drawPlayer(c: Canvas) {
@@ -181,7 +259,27 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         c.restore()
     }
 
+    /** Efek mati: kilatan layar + kepingan kubus yang menyebar. */
+    private fun drawDeath(c: Canvas, w: Float, h: Float) {
+        val t = (deadTimer / DEATH_DELAY).coerceIn(0f, 1f)
+
+        flashPaint.color = Color.argb(((1f - t) * 90f).toInt(), 255, 255, 255)
+        c.drawRect(0f, 0f, w, h, flashPaint)
+
+        val cx = playerScreenX + blockSize / 2f
+        val cy = groundY - player.y * blockSize - blockSize / 2f
+        val dist = deadTimer * blockSize * 6f
+        val piece = blockSize * 0.28f * (1f - t)
+        for (i in 0 until 8) {
+            val a = Math.toRadians(i * 45.0 + 22.5)
+            val px = cx + (cos(a) * dist).toFloat()
+            val py = cy + (sin(a) * dist).toFloat() + deadTimer * deadTimer * blockSize * 6f
+            c.drawRect(px - piece, py - piece, px + piece, py + piece, particlePaint)
+        }
+    }
+
     companion object {
         private const val STEP = 1f / 120f
+        private const val DEATH_DELAY = 0.6f
     }
 }
