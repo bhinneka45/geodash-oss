@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -107,6 +108,13 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         typeface = Typeface.DEFAULT_BOLD
     }
 
+    private val shipFill = Paint().apply {
+        color = Color.rgb(255, 80, 200)
+        isAntiAlias = true
+    }
+    private val padFill = Paint().apply { color = Color.rgb(255, 230, 60) }
+    private val portalPaint = Paint()
+    private val shipPath = Path()
     private val spikePath = Path()
     private val rect = RectF()
 
@@ -133,7 +141,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         blockSize = height / 9f
-        groundY = height * 0.78f
+        groundY = height * 0.84f
         playerScreenX = width * 0.25f
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, height.toFloat(),
@@ -274,7 +282,13 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             tx += blockSize
         }
 
+        // Langit-langit
+        val ceilY = groundY - Player.CEIL * blockSize
+        c.drawRect(0f, 0f, w, ceilY, groundPaint)
+        c.drawLine(0f, ceilY, w, ceilY, linePaint)
+
         drawFinishLine(c, w)
+        drawPortals(c, w)
         drawObstacles(c, w)
 
         if (state == State.DEAD) drawDeath(c, w, h) else drawPlayer(c)
@@ -311,24 +325,45 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val top = groundY - (o.y + 1) * bs
             val bottom = top + bs
 
-            if (o.type == ObstacleType.BLOCK) {
-                c.drawRect(sx, top, sx + bs, bottom, blockFill)
-                val pad = bs * 0.18f
-                c.drawRect(sx + pad, top + pad, sx + bs - pad, bottom - pad, blockInner)
-                c.drawRect(sx, top, sx + bs, bottom, blockStroke)
-            } else {
-                spikePath.reset()
-                spikePath.moveTo(sx + 2f, bottom)
-                spikePath.lineTo(sx + bs / 2f, top + 2f)
-                spikePath.lineTo(sx + bs - 2f, bottom)
-                spikePath.close()
-                c.drawPath(spikePath, spikeFill)
-                c.drawPath(spikePath, spikeStroke)
+            when (o.type) {
+                ObstacleType.BLOCK -> {
+                    c.drawRect(sx, top, sx + bs, bottom, blockFill)
+                    val pad = bs * 0.18f
+                    c.drawRect(sx + pad, top + pad, sx + bs - pad, bottom - pad, blockInner)
+                    c.drawRect(sx, top, sx + bs, bottom, blockStroke)
+                }
+                ObstacleType.SPIKE -> {
+                    spikePath.reset()
+                    spikePath.moveTo(sx + 2f, bottom)
+                    spikePath.lineTo(sx + bs / 2f, top + 2f)
+                    spikePath.lineTo(sx + bs - 2f, bottom)
+                    spikePath.close()
+                    c.drawPath(spikePath, spikeFill)
+                    c.drawPath(spikePath, spikeStroke)
+                }
+                ObstacleType.SPIKE_DOWN -> {
+                    spikePath.reset()
+                    spikePath.moveTo(sx + 2f, top)
+                    spikePath.lineTo(sx + bs - 2f, top)
+                    spikePath.lineTo(sx + bs / 2f, bottom - 2f)
+                    spikePath.close()
+                    c.drawPath(spikePath, spikeFill)
+                    c.drawPath(spikePath, spikeStroke)
+                }
+                ObstacleType.PAD_UP ->
+                    c.drawRect(sx + bs * 0.1f, bottom - bs * 0.2f, sx + bs * 0.9f, bottom, padFill)
+                ObstacleType.PAD_DOWN ->
+                    c.drawRect(sx + bs * 0.1f, top, sx + bs * 0.9f, top + bs * 0.2f, padFill)
+                else -> Unit // portal digambar terpisah
             }
         }
     }
 
     private fun drawPlayer(c: Canvas) {
+        if (player.mode == Mode.SHIP) drawShip(c) else drawCube(c)
+    }
+
+    private fun drawCube(c: Canvas) {
         val size = blockSize
         val cx = playerScreenX + size / 2f
         val cy = groundY - player.y * blockSize - size / 2f
@@ -345,6 +380,52 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         c.drawRect(cx + size * 0.12f, cy - size * 0.22f, cx + size * 0.12f + eye, cy - size * 0.22f + eye, cubeDetail)
         c.drawRect(cx - size * 0.28f, cy + size * 0.14f, cx + size * 0.28f, cy + size * 0.14f + eye * 0.8f, cubeDetail)
         c.restore()
+    }
+
+    /** Pesawat: badan miring mengikuti kecepatan vertikal, kubus kecil di kokpit. */
+    private fun drawShip(c: Canvas) {
+        val bs = blockSize
+        val cx = playerScreenX + bs / 2f
+        val cy = groundY - (player.y + 0.5f) * bs
+        val tilt = Math.toDegrees(-atan2(player.worldVy, Player.SPEED).toDouble()).toFloat()
+
+        c.save()
+        c.rotate(tilt, cx, cy)
+        if (player.gravityUp) c.scale(1f, -1f, cx, cy)
+
+        shipPath.reset()
+        shipPath.moveTo(cx - 0.5f * bs, cy + 0.32f * bs)
+        shipPath.lineTo(cx + 0.45f * bs, cy + 0.32f * bs)
+        shipPath.lineTo(cx + 0.62f * bs, cy + 0.02f * bs)
+        shipPath.lineTo(cx - 0.5f * bs, cy + 0.02f * bs)
+        shipPath.close()
+        c.drawPath(shipPath, shipFill)
+        c.drawPath(shipPath, cubeStroke)
+
+        rect.set(cx - 0.25f * bs, cy - 0.45f * bs, cx + 0.25f * bs, cy + 0.05f * bs)
+        c.drawRect(rect, cubeFill)
+        c.drawRect(rect, cubeStroke)
+        c.restore()
+    }
+
+    /** Portal berupa pita setinggi layar; warna menunjukkan jenisnya. */
+    private fun drawPortals(c: Canvas, w: Float) {
+        val bs = blockSize
+        val top = groundY - Player.CEIL * bs
+        for (p in level.portals) {
+            val sx = playerScreenX + (p.x - player.x) * bs
+            if (sx > w || sx + bs < 0f) continue
+            portalPaint.color = when (p.type) {
+                ObstacleType.PORTAL_SHIP -> Color.rgb(255, 80, 200)
+                ObstacleType.PORTAL_CUBE -> Color.rgb(255, 214, 10)
+                ObstacleType.PORTAL_GRAV_UP -> Color.rgb(80, 220, 255)
+                else -> Color.rgb(255, 150, 60)
+            }
+            portalPaint.alpha = 70
+            c.drawRect(sx + bs * 0.15f, top, sx + bs * 0.85f, groundY, portalPaint)
+            portalPaint.alpha = 220
+            c.drawRect(sx + bs * 0.42f, top, sx + bs * 0.58f, groundY, portalPaint)
+        }
     }
 
     /** Efek mati: kilatan layar + kepingan kubus yang menyebar. */
@@ -372,7 +453,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val barW = w * 0.42f
         val barH = bs * 0.22f
         val left = (w - barW) / 2f
-        val top = bs * 0.45f
+        val top = bs * 0.18f
 
         rect.set(left, top, left + barW, top + barH)
         c.drawRoundRect(rect, barH / 2f, barH / 2f, barBg)
