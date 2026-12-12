@@ -15,7 +15,7 @@ class Level(val name: String, val obstacles: List<Obstacle>, val length: Float) 
     companion object {
 
         /**
-         * Format file level (assets/levels/*.txt):
+         * Format file level (folder assets/levels, berekstensi .txt):
          *
          *     name: Nama Level
          *     ---
