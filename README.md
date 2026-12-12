@@ -15,3 +15,10 @@ APK debug dibangun otomatis lewat GitHub Actions (tab **Actions** -> artifact `g
 4. [ ] Mode pesawat, portal gravitasi, pad lompat
 5. [ ] Musik/SFX, menu, skin, simpan skor
 6. [ ] Rilis
+
+## Membuat level
+Level ada di `app/src/main/assets/levels/` (format teks, lihat `Level.kt`):
+`#` = blok, `^` = duri, `.` = kosong; baris paling bawah = lantai.
+
+## Musik
+`app/src/main/res/raw/music_loop.wav` dibuat dengan `python3 tools/gen_music.py app/src/main/res/raw/music_loop.wav` (komposisi orisinal, perlu numpy).

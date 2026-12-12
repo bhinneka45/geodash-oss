@@ -1,49 +1,64 @@
 package com.geodash.oss
 
+import android.content.Context
+
 enum class ObstacleType { BLOCK, SPIKE }
 
 /** Posisi dalam satuan blok: x ke kanan, y ke atas dari lantai (0 = menapak lantai). */
 class Obstacle(val type: ObstacleType, val x: Int, val y: Int)
 
-class Level(val obstacles: List<Obstacle>, val length: Float) {
+class Level(val name: String, val obstacles: List<Obstacle>, val length: Float) {
 
     val blocks: List<Obstacle> = obstacles.filter { it.type == ObstacleType.BLOCK }
     val spikes: List<Obstacle> = obstacles.filter { it.type == ObstacleType.SPIKE }
 
     companion object {
 
-        /** Level contoh tahap 2 (di tahap 3 diganti pemuat level dari file). */
-        fun demo(): Level {
-            val list = mutableListOf<Obstacle>()
+        /**
+         * Format file level (assets/levels/*.txt):
+         *
+         *     name: Nama Level
+         *     ---
+         *     ....^...
+         *     ..###...
+         *     ########
+         *
+         * Setelah baris "---" adalah peta: baris terakhir = lantai (y = 0), kolom pertama = x 0.
+         * '#' = blok, '^' = duri, karakter lain (mis. '.') = kosong.
+         * Garis finis dipasang 6 blok setelah kolom terakhir peta.
+         */
+        fun parse(text: String): Level {
+            val lines = text.lines()
+            val sep = lines.indexOfFirst { it.trim() == "---" }
+            val header = if (sep >= 0) lines.subList(0, sep) else emptyList()
+            val grid = (if (sep >= 0) lines.drop(sep + 1) else lines)
+                .map { it.trimEnd() }
+                .filter { it.isNotEmpty() }
 
-            fun spike(x: Int, y: Int = 0) = list.add(Obstacle(ObstacleType.SPIKE, x, y))
-            fun block(x: Int, y: Int = 0) = list.add(Obstacle(ObstacleType.BLOCK, x, y))
-            fun column(x: Int, height: Int) {
-                for (y in 0 until height) block(x, y)
+            val name = header
+                .firstOrNull { it.startsWith("name:") }
+                ?.substringAfter(':')?.trim()
+                ?.ifEmpty { null } ?: "Tanpa Nama"
+
+            val list = mutableListOf<Obstacle>()
+            val rows = grid.size
+            for ((r, row) in grid.withIndex()) {
+                val y = rows - 1 - r
+                for ((x, ch) in row.withIndex()) {
+                    when (ch) {
+                        '#' -> list.add(Obstacle(ObstacleType.BLOCK, x, y))
+                        '^' -> list.add(Obstacle(ObstacleType.SPIKE, x, y))
+                    }
+                }
             }
 
-            // Duri tunggal, ganda, dan tiga
-            spike(12)
-            spike(19); spike(20)
-            spike(27); spike(28); spike(29)
+            val width = grid.maxOfOrNull { it.length } ?: 0
+            return Level(name, list, (width + 6).toFloat())
+        }
 
-            // Platform datar 1 blok + duri di tanah setelahnya
-            for (x in 36..39) column(x, 1)
-            spike(43)
-
-            // Tangga tiga anak tangga
-            for (x in 48..50) column(x, 1)
-            for (x in 51..53) column(x, 2)
-            for (x in 54..56) column(x, 3)
-            spike(64); spike(65)
-
-            // Platform dengan duri di atasnya
-            for (x in 70..73) column(x, 1)
-            spike(72, 1)
-
-            spike(80); spike(81)
-
-            return Level(list, 90f)
+        fun load(context: Context, assetPath: String): Level {
+            val text = context.assets.open(assetPath).bufferedReader().use { it.readText() }
+            return parse(text)
         }
     }
 }

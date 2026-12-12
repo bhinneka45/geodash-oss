@@ -6,29 +6,40 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
+
+private enum class State { PLAYING, DEAD, COMPLETE }
 
 /**
  * View game dengan game loop timestep tetap (120 Hz) yang berjalan di thread sendiri.
- * Tahap 2: rintangan (blok & duri), deteksi tabrakan, efek mati, dan mulai ulang otomatis.
+ * Tahap 3: level dari file, progress bar, layar mati / selesai, dan musik latar.
  */
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
 
     private val player = Player()
-    private val level = Level.demo()
+    private val level = Level.load(context, "levels/level1.txt")
+    private val music = MusicPlayer(context)
     private var thread: Thread? = null
 
     @Volatile private var running = false
     @Volatile private var jumpHeld = false
     @Volatile private var hasSurface = false
+    @Volatile private var tapPending = false
 
     // Hanya diakses dari thread game
-    private var deadTimer = 0f
+    private var state = State.PLAYING
+    private var stateTimer = 0f
+    private var attempts = 1
+    private var bestPercent = 0
+    private var lastPercent = 0
 
     // Ukuran layar -> piksel
     private var blockSize = 0f
@@ -78,7 +89,26 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
     private val flashPaint = Paint()
     private val particlePaint = Paint().apply { color = Color.rgb(255, 214, 10) }
+    private val finishPaint = Paint().apply { color = Color.argb(200, 255, 255, 255) }
+    private val finishStripe = Paint().apply { color = Color.argb(200, 20, 28, 74) }
+
+    private val barBg = Paint().apply {
+        color = Color.argb(110, 0, 0, 0)
+        isAntiAlias = true
+    }
+    private val barFill = Paint().apply {
+        color = Color.rgb(120, 255, 170)
+        isAntiAlias = true
+    }
+    private val dimPaint = Paint().apply { color = Color.argb(150, 0, 0, 0) }
+    private val textPaint = Paint().apply {
+        color = Color.WHITE
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
     private val spikePath = Path()
+    private val rect = RectF()
 
     init {
         holder.addCallback(this)
@@ -93,6 +123,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     fun pauseGame() {
         stopLoop()
+        music.release()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -114,6 +145,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         hasSurface = false
         stopLoop()
+        music.release()
     }
 
     private fun startLoop() {
@@ -132,7 +164,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> jumpHeld = true
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                jumpHeld = true
+                tapPending = true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> jumpHeld = false
         }
         return true
@@ -164,18 +199,51 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
+    private fun percent(): Int =
+        (player.x / level.length * 100f).toInt().coerceIn(0, 100)
+
+    private fun restart() {
+        player.reset()
+        state = State.PLAYING
+        stateTimer = 0f
+        attempts++
+        music.restart()
+    }
+
     private fun step() {
-        if (player.dead) {
-            deadTimer += STEP
-            if (deadTimer >= DEATH_DELAY) {
-                player.reset()
-                deadTimer = 0f
+        val tapped = tapPending
+        tapPending = false
+
+        when (state) {
+            State.PLAYING -> {
+                music.play()
+                player.update(STEP, jumpHeld, level)
+                if (player.dead) {
+                    lastPercent = percent()
+                    bestPercent = max(bestPercent, lastPercent)
+                    state = State.DEAD
+                    stateTimer = 0f
+                    music.pause()
+                } else if (player.x >= level.length) {
+                    bestPercent = 100
+                    state = State.COMPLETE
+                    stateTimer = 0f
+                    music.pause()
+                }
             }
-            return
+
+            State.DEAD -> {
+                stateTimer += STEP
+                if (stateTimer >= DEATH_DELAY || (tapped && stateTimer >= RETRY_MIN)) restart()
+            }
+
+            State.COMPLETE -> {
+                stateTimer += STEP
+                // Kubus tetap meluncur melewati garis finis
+                player.update(STEP, false, level)
+                if (tapped && stateTimer >= COMPLETE_MIN) restart()
+            }
         }
-        player.update(STEP, jumpHeld, level)
-        // Tahap 3 akan menambah layar "level selesai"; sementara ulang dari awal
-        if (player.x > level.length) player.reset()
     }
 
     // ---- Render ----
@@ -206,12 +274,32 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             tx += blockSize
         }
 
+        drawFinishLine(c, w)
         drawObstacles(c, w)
 
-        if (player.dead) {
-            drawDeath(c, w, h)
-        } else {
-            drawPlayer(c)
+        if (state == State.DEAD) drawDeath(c, w, h) else drawPlayer(c)
+
+        drawHud(c, w)
+
+        when (state) {
+            State.DEAD -> drawDeadScreen(c, w, h)
+            State.COMPLETE -> drawCompleteScreen(c, w, h)
+            State.PLAYING -> Unit
+        }
+    }
+
+    private fun drawFinishLine(c: Canvas, w: Float) {
+        val bs = blockSize
+        val sx = playerScreenX + (level.length - player.x) * bs
+        if (sx > w || sx + bs < 0f) return
+        val stripe = bs * 0.5f
+        c.drawRect(sx, 0f, sx + stripe, groundY, finishPaint)
+        var y = 0f
+        var i = 0
+        while (y < groundY) {
+            if (i % 2 == 0) c.drawRect(sx, y, sx + stripe, y + stripe, finishStripe)
+            y += stripe
+            i++
         }
     }
 
@@ -261,25 +349,84 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     /** Efek mati: kilatan layar + kepingan kubus yang menyebar. */
     private fun drawDeath(c: Canvas, w: Float, h: Float) {
-        val t = (deadTimer / DEATH_DELAY).coerceIn(0f, 1f)
+        val t = (stateTimer / DEATH_ANIM).coerceIn(0f, 1f)
 
         flashPaint.color = Color.argb(((1f - t) * 90f).toInt(), 255, 255, 255)
         c.drawRect(0f, 0f, w, h, flashPaint)
 
         val cx = playerScreenX + blockSize / 2f
         val cy = groundY - player.y * blockSize - blockSize / 2f
-        val dist = deadTimer * blockSize * 6f
+        val dist = stateTimer * blockSize * 6f
         val piece = blockSize * 0.28f * (1f - t)
         for (i in 0 until 8) {
             val a = Math.toRadians(i * 45.0 + 22.5)
             val px = cx + (cos(a) * dist).toFloat()
-            val py = cy + (sin(a) * dist).toFloat() + deadTimer * deadTimer * blockSize * 6f
+            val py = cy + (sin(a) * dist).toFloat() + stateTimer * stateTimer * blockSize * 6f
             c.drawRect(px - piece, py - piece, px + piece, py + piece, particlePaint)
+        }
+    }
+
+    /** Progress bar di atas + hitungan percobaan. */
+    private fun drawHud(c: Canvas, w: Float) {
+        val bs = blockSize
+        val barW = w * 0.42f
+        val barH = bs * 0.22f
+        val left = (w - barW) / 2f
+        val top = bs * 0.45f
+
+        rect.set(left, top, left + barW, top + barH)
+        c.drawRoundRect(rect, barH / 2f, barH / 2f, barBg)
+
+        val progress = (player.x / level.length).coerceIn(0f, 1f)
+        if (progress > 0f) {
+            rect.set(left, top, left + max(barH, barW * progress), top + barH)
+            c.drawRoundRect(rect, barH / 2f, barH / 2f, barFill)
+        }
+
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textSize = bs * 0.4f
+        c.drawText("${percent()}%", left + barW + bs * 0.3f, top + barH + bs * 0.04f, textPaint)
+        c.drawText("Percobaan $attempts", bs * 0.4f, top + barH + bs * 0.04f, textPaint)
+    }
+
+    private fun drawDeadScreen(c: Canvas, w: Float, h: Float) {
+        if (stateTimer < DEATH_ANIM * 0.5f) return
+        val bs = blockSize
+        textPaint.textAlign = Paint.Align.CENTER
+
+        textPaint.textSize = bs * 0.9f
+        c.drawText("Gagal di $lastPercent%", w / 2f, h * 0.42f, textPaint)
+
+        textPaint.textSize = bs * 0.4f
+        c.drawText("Terbaik: $bestPercent%", w / 2f, h * 0.42f + bs * 0.7f, textPaint)
+        if (stateTimer >= RETRY_MIN) {
+            c.drawText("Sentuh untuk ulang", w / 2f, h * 0.42f + bs * 1.3f, textPaint)
+        }
+    }
+
+    private fun drawCompleteScreen(c: Canvas, w: Float, h: Float) {
+        val bs = blockSize
+        c.drawRect(0f, 0f, w, h, dimPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+
+        textPaint.textSize = bs * 0.45f
+        c.drawText(level.name, w / 2f, h * 0.28f, textPaint)
+
+        textPaint.textSize = bs * 1.1f
+        c.drawText("Level Selesai!", w / 2f, h * 0.28f + bs * 1.3f, textPaint)
+
+        textPaint.textSize = bs * 0.45f
+        c.drawText("Percobaan: $attempts", w / 2f, h * 0.28f + bs * 2.1f, textPaint)
+        if (stateTimer >= COMPLETE_MIN) {
+            c.drawText("Sentuh untuk main lagi", w / 2f, h * 0.28f + bs * 2.8f, textPaint)
         }
     }
 
     companion object {
         private const val STEP = 1f / 120f
-        private const val DEATH_DELAY = 0.6f
+        private const val DEATH_ANIM = 0.6f    // lama animasi kepingan
+        private const val DEATH_DELAY = 1.0f   // ulang otomatis setelah ini
+        private const val RETRY_MIN = 0.25f    // sentuhan baru dihitung setelah ini
+        private const val COMPLETE_MIN = 0.8f
     }
 }
